@@ -297,6 +297,10 @@ fn an_operation_that_is_still_running_is_left_alone() {
         std::thread::sleep(Duration::from_millis(20));
     }
     assert_eq!(fixture.lock_files().len(), 1, "the build never started");
+    while fixture.running_operations().is_empty() && started.elapsed() < Duration::from_secs(10) {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(fixture.running_operations().len(), 1, "the build never recorded its operation");
     let report = fixture.json(&["recover"]);
     assert!(report.as_array().unwrap().is_empty(), "{report}");
     assert_eq!(fixture.running_operations().len(), 1);

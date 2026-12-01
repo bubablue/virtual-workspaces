@@ -128,3 +128,7 @@ The paths a step produces must be ignored by Git (`.gitignore` or `.git/info/exc
 ## Not yet supported
 
 Sparse checkouts, split or sparse indexes, commits whose paths differ only by case (on a case-insensitive volume), nested initialized submodules when forking, Windows, and Linux filesystems without reflinks (such as ext4) are not supported yet. Where a request hits one of them, it fails with an explicit error instead of silently doing something else. Submodules work, but `vws create --submodules` lets Git clone their contents rather than sharing them.
+
+## License
+
+[MIT](LICENSE)

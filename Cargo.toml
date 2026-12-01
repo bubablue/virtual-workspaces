@@ -1,0 +1,28 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+publish = false
+
+[workspace.dependencies]
+vws-storage = { path = "crates/vws-storage" }
+vws-index = { path = "crates/vws-index" }
+vws-git = { path = "crates/vws-git" }
+vws-core = { path = "crates/vws-core" }
+vws-store = { path = "crates/vws-store" }
+clap = { version = "4", features = ["derive"] }
+libc = "0.2"
+rusqlite = { version = "0.43", default-features = false, features = ["bundled", "fallible_uint"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha1 = "0.10"
+sha2 = "0.10"
+toml = { version = "1.2", default-features = false, features = ["std", "parse", "serde"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

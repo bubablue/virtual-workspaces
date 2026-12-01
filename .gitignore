@@ -1,0 +1,10 @@
+/target
+/bench/
+/docs/
+/CLAUDE.md
+/.claude/
+*.sh
+.env*
+.vscode/
+.idea/
+.DS_Store

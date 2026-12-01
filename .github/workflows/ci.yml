@@ -1,0 +1,62 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  macos:
+    runs-on: macos-15
+    env:
+      CARGO_TERM_COLOR: always
+      GIT_CONFIG_NOSYSTEM: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Toolchain
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy,rustfmt
+          rustup default stable
+          git --version
+      - name: Format
+        run: cargo fmt --check
+      - name: Clippy
+        run: cargo clippy --all-targets -- -D warnings
+      - name: No comment lines in Rust sources
+        run: |
+          if grep -rnE '^[[:space:]]*(//|/\*)' crates --include='*.rs'; then
+            exit 1
+          fi
+      - name: Tests
+        run: cargo test
+
+  linux-btrfs:
+    runs-on: ubuntu-24.04
+    env:
+      CARGO_TERM_COLOR: always
+      GIT_CONFIG_NOSYSTEM: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Toolchain and filesystems
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy
+          rustup default stable
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq btrfs-progs xfsprogs
+          git --version
+      - name: btrfs and XFS loop devices
+        run: |
+          truncate -s 8G "$RUNNER_TEMP/btrfs.img"
+          mkfs.btrfs -q "$RUNNER_TEMP/btrfs.img"
+          sudo mkdir -p /mnt/btrfs /mnt/xfs
+          sudo mount -o loop "$RUNNER_TEMP/btrfs.img" /mnt/btrfs
+          truncate -s 3G "$RUNNER_TEMP/xfs.img"
+          mkfs.xfs -q -m reflink=1 "$RUNNER_TEMP/xfs.img"
+          sudo mount -o loop "$RUNNER_TEMP/xfs.img" /mnt/xfs
+          sudo mkdir -p /mnt/btrfs/tmp /mnt/xfs/tmp
+          sudo chown -R "$USER" /mnt/btrfs /mnt/xfs
+      - name: Clippy
+        run: cargo clippy --all-targets -- -D warnings
+      - name: Tests on btrfs
+        run: TMPDIR=/mnt/btrfs/tmp cargo test
+      - name: Storage and engine tests on XFS
+        run: TMPDIR=/mnt/xfs/tmp cargo test -p vws-storage -p vws-core --test engine --test clone

@@ -33,6 +33,7 @@ Give every branch, agent and review its own full working tree, with dependencies
 | **Any stack** | vws knows no language or package manager. The repository's own config says what setup runs and when its output can be reused. |
 | **Crash-safe** | Create, remove and template builds are journaled. An interrupted one is undone or finished the next time vws runs. |
 | **Built for agents** | A daemon with a JSON socket and an MCP server let tools and AI agents create, fork and remove workspaces themselves. |
+| **Always warm** | Opt in with `vws daemon --background-refresh`, and when a lockfile or another setup input changes on main, the daemon refreshes the template in the background, so even the first workspace afterwards skips the install. |
 | **Never a silent copy** | A clone either succeeds or fails with an explicit error. vws never falls back to copying files. |
 
 ## How it works
@@ -117,6 +118,8 @@ Every command takes `--json` for machine-readable output.
 <br/>
 
 `vws daemon` keeps an engine running and serves newline-delimited JSON on `$VWS_HOME/vws.sock`. While it runs, every `vws` command goes through it (`--no-daemon` runs in-process instead), requests on one repository run one at a time, and fingerprint commands are cached. Other programs can use the socket directly: send `{"id": 1, "method": "create", "params": {"repo": "/path/to/repo", "branch": "feature/x"}, "env": {…}}` and read `phase` events until the `result` or `error` line.
+
+With `--background-refresh`, the daemon also keeps templates current. Every 30 seconds (`--refresh-templates-every`) it checks whether a setup step's inputs, tools or definition changed on each repository's base, a new lockfile for example, and if so refreshes that template in the background. The next workspace then reuses the new dependencies instead of installing them. It fetches the base branch of every repository with a template every 5 minutes (`--fetch-every`, `0` leaves fetching to other tools), without writing `FETCH_HEAD`; fetches by other tools count too. Background refreshes run setup with the daemon's own environment. Without the flag, the daemon neither refreshes nor fetches anything on its own.
 
 `vws daemon --launchd-plist` prints a launchd agent that keeps it running (`--systemd-unit` prints a systemd user unit on Linux). The daemon deletes removed workspaces in the background, one at a time at low I/O priority, and it runs `git maintenance` on repositories registered with `--manage-maintenance` once they have been idle for 10 minutes (`--idle-maintenance-after`).
 

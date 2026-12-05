@@ -17,6 +17,10 @@ use vws_core::{
     RecoveredOperation, RemoveReport, RepoConfigView, RepoRecord, RepoRemoval, TemplateReport, TemplateStepStatus, TemplateView, WorkspaceView,
 };
 
+const IDLE_MAINTENANCE_AFTER: u64 = 600;
+const REFRESH_TEMPLATES_EVERY: u64 = 30;
+const FETCH_EVERY: u64 = 300;
+
 #[derive(Parser)]
 #[command(name = "vws", version, about = "Copy-on-write Git workspaces for parallel agents")]
 struct Cli {
@@ -150,10 +154,33 @@ enum Command {
         #[arg(
             long,
             value_name = "SECONDS",
-            default_value_t = 600,
+            default_value_t = IDLE_MAINTENANCE_AFTER,
             help = "Run git maintenance on a repository registered with --manage-maintenance once it has been idle this long, at most once a day (0 turns it off)"
         )]
         idle_maintenance_after: u64,
+        #[arg(
+            long,
+            conflicts_with = "stop",
+            help = "Keep templates current in the background: fetch the base branch of every repository with a template, and refresh the template when a setup step's inputs, tools or definition changed there (off unless given)"
+        )]
+        background_refresh: bool,
+        #[arg(
+            long,
+            value_name = "SECONDS",
+            default_value_t = REFRESH_TEMPLATES_EVERY,
+            value_parser = clap::value_parser!(u64).range(1..),
+            requires = "background_refresh",
+            help = "With --background-refresh: how often to check each repository's base for setup changes"
+        )]
+        refresh_templates_every: u64,
+        #[arg(
+            long,
+            value_name = "SECONDS",
+            default_value_t = FETCH_EVERY,
+            requires = "background_refresh",
+            help = "With --background-refresh: how often to fetch each repository's base branch; fetches by other tools count too (0 leaves fetching to them)"
+        )]
+        fetch_every: u64,
     },
     #[command(about = "Check a folder's filesystem and copy-on-write support")]
     Probe {
@@ -327,12 +354,30 @@ fn selector(text: &str) -> String {
     if !path.is_absolute() && path.exists() { path.canonicalize().map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| text.to_string()) } else { text.to_string() }
 }
 
-fn launchd_plist(home: &Path) -> vws_core::Result<String> {
+fn daemon_arguments(idle_maintenance_after: u64, background_refresh: bool, refresh_templates_every: u64, fetch_every: u64) -> Vec<String> {
+    let mut arguments = Vec::new();
+    if idle_maintenance_after != IDLE_MAINTENANCE_AFTER {
+        arguments.extend(["--idle-maintenance-after".to_string(), idle_maintenance_after.to_string()]);
+    }
+    if background_refresh {
+        arguments.push("--background-refresh".into());
+        if refresh_templates_every != REFRESH_TEMPLATES_EVERY {
+            arguments.extend(["--refresh-templates-every".to_string(), refresh_templates_every.to_string()]);
+        }
+        if fetch_every != FETCH_EVERY {
+            arguments.extend(["--fetch-every".to_string(), fetch_every.to_string()]);
+        }
+    }
+    arguments
+}
+
+fn launchd_plist(home: &Path, arguments: &[String]) -> vws_core::Result<String> {
     let program = std::env::current_exe().map_err(Error::io("finding the vws executable"))?;
     let escape = |text: &str| text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
     let path = escape(&std::env::var("PATH").unwrap_or_default());
     let log = escape(&home.join("daemon.log").to_string_lossy());
     let (program, home) = (escape(&program.to_string_lossy()), escape(&home.to_string_lossy()));
+    let extra: String = arguments.iter().map(|argument| format!("\n    <string>{}</string>", escape(argument))).collect();
     Ok(format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -345,7 +390,7 @@ fn launchd_plist(home: &Path) -> vws_core::Result<String> {
     <string>{program}</string>
     <string>--home</string>
     <string>{home}</string>
-    <string>daemon</string>
+    <string>daemon</string>{extra}
   </array>
   <key>EnvironmentVariables</key>
   <dict>
@@ -366,23 +411,32 @@ fn launchd_plist(home: &Path) -> vws_core::Result<String> {
     ))
 }
 
-fn systemd_unit_file(home: &Path) -> vws_core::Result<String> {
+fn systemd_unit_file(home: &Path, arguments: &[String]) -> vws_core::Result<String> {
     let program = std::env::current_exe().map_err(Error::io("finding the vws executable"))?;
     let specifiers = |text: &str| text.replace('%', "%%");
     let quoted = |text: &str| format!("\"{}\"", specifiers(text).replace('\\', "\\\\").replace('"', "\\\"").replace('$', "$$"));
     let path = specifiers(&std::env::var("PATH").unwrap_or_default()).replace('\\', "\\\\").replace('"', "\\\"");
     let log = specifiers(&home.join("daemon.log").to_string_lossy());
+    let extra: String = arguments.iter().map(|argument| format!(" {}", quoted(argument))).collect();
     Ok(format!(
-        "[Unit]\nDescription=vws daemon\n\n[Service]\nExecStart={} --home {} daemon\nEnvironment=\"PATH={path}\"\nRestart=always\nStandardOutput=append:{log}\nStandardError=append:{log}\n\n[Install]\nWantedBy=default.target\n",
+        "[Unit]\nDescription=vws daemon\n\n[Service]\nExecStart={} --home {} daemon{extra}\nEnvironment=\"PATH={path}\"\nRestart=always\nStandardOutput=append:{log}\nStandardError=append:{log}\n\n[Install]\nWantedBy=default.target\n",
         quoted(&program.to_string_lossy()),
         quoted(&home.to_string_lossy())
     ))
 }
 
-fn daemon(home: Option<PathBuf>, stop: bool, plist: bool, options: service::DaemonOptions) -> vws_core::Result<()> {
+fn describe_background_refresh(options: &service::DaemonOptions) -> String {
+    match (options.refresh_templates_every, options.fetch_every) {
+        (None, _) => "off; --background-refresh turns it on".into(),
+        (Some(every), Some(fetch)) => format!("every {} s, fetching every {} s", every.as_secs(), fetch.as_secs()),
+        (Some(every), None) => format!("every {} s, without fetching", every.as_secs()),
+    }
+}
+
+fn daemon(home: Option<PathBuf>, stop: bool, plist: Option<&[String]>, options: service::DaemonOptions) -> vws_core::Result<()> {
     let folder = vws_core::default_home(home.clone())?;
-    if plist {
-        print!("{}", launchd_plist(&absolute(&folder))?);
+    if let Some(arguments) = plist {
+        print!("{}", launchd_plist(&absolute(&folder), arguments)?);
         return Ok(());
     }
     if stop {
@@ -397,6 +451,7 @@ fn daemon(home: Option<PathBuf>, stop: bool, plist: bool, options: service::Daem
     }
     let socket = service::socket_path(engine.home());
     eprintln!("vws daemon {} listening on {}", env!("CARGO_PKG_VERSION"), socket.display());
+    eprintln!("vws daemon: background template refresh {}", describe_background_refresh(&options));
     service::serve(engine, &socket, options)
 }
 
@@ -419,13 +474,19 @@ fn doctor(backend: &mut Backend, json: bool) -> vws_core::Result<ExitCode> {
 
 fn run(cli: Cli) -> vws_core::Result<ExitCode> {
     let json = cli.json;
-    if let Command::Daemon { stop, launchd_plist, systemd_unit, idle_maintenance_after } = cli.command {
+    if let Command::Daemon { stop, launchd_plist, systemd_unit, idle_maintenance_after, background_refresh, refresh_templates_every, fetch_every } = cli.command {
+        let arguments = daemon_arguments(idle_maintenance_after, background_refresh, refresh_templates_every, fetch_every);
         if systemd_unit {
-            print!("{}", systemd_unit_file(&absolute(&vws_core::default_home(cli.home)?))?);
+            print!("{}", systemd_unit_file(&absolute(&vws_core::default_home(cli.home)?), &arguments)?);
             return Ok(ExitCode::SUCCESS);
         }
-        let options = service::DaemonOptions { idle_maintenance_after: (idle_maintenance_after > 0).then(|| std::time::Duration::from_secs(idle_maintenance_after)) };
-        return daemon(cli.home, stop, launchd_plist, options).map(|_| ExitCode::SUCCESS);
+        let seconds = |value: u64| (value > 0).then(|| std::time::Duration::from_secs(value));
+        let options = service::DaemonOptions {
+            idle_maintenance_after: seconds(idle_maintenance_after),
+            refresh_templates_every: if background_refresh { seconds(refresh_templates_every) } else { None },
+            fetch_every: seconds(fetch_every),
+        };
+        return daemon(cli.home, stop, launchd_plist.then_some(arguments.as_slice()), options).map(|_| ExitCode::SUCCESS);
     }
     match &cli.command {
         Command::Usage { path } => return usage(&absolute(path), json).map(|_| ExitCode::SUCCESS),

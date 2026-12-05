@@ -97,17 +97,25 @@ struct Target {
     commit: String,
 }
 
+pub(crate) fn fetch_base(git: &Git, base: &str, timeout: Duration, extra: &[&str]) -> Result<()> {
+    let mut fetcher = git.clone().timeout(timeout);
+    for (key, value) in crate::support::request_environment().unwrap_or_default() {
+        fetcher = fetcher.env(key, value);
+    }
+    let refspec = format!("+refs/heads/{base}:refs/remotes/origin/{base}");
+    let mut args = vec!["fetch", "--quiet"];
+    args.extend_from_slice(extra);
+    args.extend(["origin", refspec.as_str()]);
+    vws_git::retry_when(|| fetcher.run(&args), |error| error.is_lock_contention() || error.is_fetch_race())?;
+    Ok(())
+}
+
 fn resolve_target(home: &Home, repo: &RepoRecord, options: &TemplateOptions, timer: &mut Timer) -> Result<Target> {
     let git = Git::new(&repo.root);
     let base = options.base.clone().unwrap_or_else(|| repo.base.clone());
     if options.fetch && repo::has_origin(&git)? {
         let _guard = Lock::acquire(&home.repo_lock(&repo.id))?;
-        let mut fetcher = git.clone().timeout(Duration::from_secs(900));
-        for (key, value) in crate::support::request_environment().unwrap_or_default() {
-            fetcher = fetcher.env(key, value);
-        }
-        let refspec = format!("+refs/heads/{base}:refs/remotes/origin/{base}");
-        vws_git::retry_when(|| fetcher.run(["fetch", "--quiet", "origin", &refspec]), |error| error.is_lock_contention() || error.is_fetch_race())?;
+        fetch_base(&git, &base, Duration::from_secs(900), &[])?;
         timer.mark("fetch");
     }
     let (base_ref, commit) = repo::resolve_base(&git, &base)?;

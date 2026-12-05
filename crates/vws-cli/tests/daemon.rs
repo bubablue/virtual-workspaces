@@ -302,3 +302,162 @@ fn the_daemon_runs_maintenance_once_on_an_idle_managed_repository() {
     let log = fixture.stop_daemon();
     assert_eq!(log.matches("vws daemon: idle maintenance app ran").count(), 1, "{log}");
 }
+
+fn counting_config(counter: &Path) -> String {
+    format!(
+        "[[setup]]\nname = \"deps\"\nrun = \"echo ran >> '{}' && ! grep -q broken deps.txt && mkdir -p out && cp deps.txt out/deps\"\ninputs = [\"deps.txt\"]\n",
+        counter.display()
+    )
+}
+
+fn runs(counter: &Path) -> usize {
+    fs::read_to_string(counter).map(|text| text.lines().count()).unwrap_or(0)
+}
+
+fn current_template(fixture: &Fixture) -> Value {
+    fixture.json(&["template", "list"]).as_array().unwrap().iter().find(|template| template["current"] == true).cloned().expect("no current template")
+}
+
+fn wait_for_template_after(fixture: &Fixture, previous: &str) -> Value {
+    let started = Instant::now();
+    loop {
+        let current = current_template(fixture);
+        if current["id"] != previous {
+            return current;
+        }
+        assert!(started.elapsed() < Duration::from_secs(30), "the daemon never refreshed the template");
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
+    let started = Instant::now();
+    while !done() {
+        assert!(started.elapsed() < Duration::from_secs(30), "{what}");
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+struct Teammate {
+    dir: PathBuf,
+}
+
+impl Teammate {
+    fn clone_of(fixture: &Fixture, name: &str) -> Self {
+        let dir = fixture.root.join(format!("{name}-teammate"));
+        git(&fixture.root, &["clone", "-q", fixture.root.join(format!("{name}.git")).to_str().unwrap(), dir.to_str().unwrap()]);
+        Self { dir }
+    }
+
+    fn push(&self, file: &str, content: &str) -> String {
+        fs::write(self.dir.join(file), content).unwrap();
+        git(&self.dir, &["add", "-A"]);
+        git(&self.dir, &["commit", "-q", "-m", &format!("change {file}")]);
+        git(&self.dir, &["push", "-q", "origin", "HEAD:main"]);
+        git(&self.dir, &["rev-parse", "HEAD"])
+    }
+}
+
+fn repo_with_deps(fixture: &Fixture, counter: &Path) -> PathBuf {
+    let repo = fixture.repo("app", &counting_config(counter));
+    fs::write(repo.join("deps.txt"), "1\n").unwrap();
+    git(&repo, &["add", "deps.txt"]);
+    git(&repo, &["commit", "-q", "-m", "deps"]);
+    git(&repo, &["push", "-q", "origin", "HEAD:main"]);
+    repo
+}
+
+fn deps_in(template: &Value) -> String {
+    fs::read_to_string(Path::new(template["tree"].as_str().unwrap()).join("out/deps")).unwrap()
+}
+
+#[test]
+fn the_daemon_fetches_and_refreshes_a_template_when_a_setup_input_changes_on_the_base() {
+    let mut fixture = Fixture::new();
+    let counter = fixture.root.join("deps-runs");
+    let repo = repo_with_deps(&fixture, &counter);
+    fixture.json(&["template", "build", repo.to_str().unwrap()]);
+    assert_eq!(runs(&counter), 1);
+    let first = current_template(&fixture)["id"].as_str().unwrap().to_string();
+    let teammate = Teammate::clone_of(&fixture, "app");
+    fixture.start_daemon_with(&["--background-refresh", "--refresh-templates-every", "1", "--fetch-every", "1"]);
+
+    let docs = teammate.push("README.md", "docs only\n");
+    wait_until("the daemon never fetched the base", || git(&repo, &["rev-parse", "refs/remotes/origin/main"]) == docs);
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(current_template(&fixture)["id"], first.as_str(), "a push that left setup inputs alone refreshed the template");
+    assert!(!repo.join(".git/FETCH_HEAD").exists(), "the background fetch wrote FETCH_HEAD, which counts as Git activity");
+
+    teammate.push("deps.txt", "2\n");
+    let refreshed = wait_for_template_after(&fixture, &first);
+    assert_eq!(deps_in(&refreshed), "2\n");
+    assert_eq!(runs(&counter), 2);
+
+    let path = fixture.root.join("ws");
+    let created = fixture.json(&["create", repo.to_str().unwrap(), "feature/x", "--path", path.to_str().unwrap()]);
+    assert_eq!(created["setup"][0]["status"], "reused", "{created}");
+    assert_eq!(fs::read_to_string(path.join("out/deps")).unwrap(), "2\n");
+    assert_eq!(runs(&counter), 2, "the workspace ran the step itself");
+    let log = fixture.stop_daemon();
+    assert_eq!(log.matches("vws daemon: template refresh app incremental").count(), 1, "{log}");
+    assert!(log.contains("deps inputs changed"), "{log}");
+    assert!(log.contains("vws daemon: background template refresh every 1 s, fetching every 1 s"), "{log}");
+}
+
+#[test]
+fn without_its_own_fetches_the_daemon_follows_other_fetches_and_tries_a_failing_step_once() {
+    let mut fixture = Fixture::new();
+    let counter = fixture.root.join("deps-runs");
+    let repo = repo_with_deps(&fixture, &counter);
+    fixture.json(&["template", "build", repo.to_str().unwrap()]);
+    let first = current_template(&fixture)["id"].as_str().unwrap().to_string();
+    let teammate = Teammate::clone_of(&fixture, "app");
+    fixture.start_daemon_with(&["--background-refresh", "--refresh-templates-every", "1", "--fetch-every", "0"]);
+
+    teammate.push("deps.txt", "2\n");
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(current_template(&fixture)["id"], first.as_str(), "the daemon fetched although --fetch-every is 0");
+    git(&repo, &["fetch", "-q", "origin"]);
+    let second = wait_for_template_after(&fixture, &first);
+    assert_eq!(deps_in(&second), "2\n");
+    assert_eq!(runs(&counter), 2);
+
+    teammate.push("deps.txt", "broken\n");
+    git(&repo, &["fetch", "-q", "origin"]);
+    wait_until("the daemon never tried the failing step", || runs(&counter) == 3);
+    std::thread::sleep(Duration::from_secs(4));
+    assert_eq!(runs(&counter), 3, "the failing step was retried on every check");
+    assert_eq!(current_template(&fixture)["id"], second["id"]);
+
+    teammate.push("deps.txt", "3\n");
+    git(&repo, &["fetch", "-q", "origin"]);
+    let third = wait_for_template_after(&fixture, second["id"].as_str().unwrap());
+    assert_eq!(deps_in(&third), "3\n");
+    assert_eq!(runs(&counter), 4);
+    let log = fixture.stop_daemon();
+    assert_eq!(log.matches("vws daemon: template refresh app failed").count(), 1, "{log}");
+    assert_eq!(log.matches("vws daemon: template refresh app incremental").count(), 2, "{log}");
+    assert!(log.contains("vws daemon: background template refresh every 1 s, without fetching"), "{log}");
+}
+
+#[test]
+fn background_refresh_stays_off_unless_the_daemon_is_asked_for_it() {
+    let mut fixture = Fixture::new();
+    let counter = fixture.root.join("deps-runs");
+    let repo = repo_with_deps(&fixture, &counter);
+    fixture.json(&["template", "build", repo.to_str().unwrap()]);
+    let first = current_template(&fixture)["id"].as_str().unwrap().to_string();
+    let refused = fixture.run(&["daemon", "--refresh-templates-every", "1"]);
+    assert_eq!(refused.status.code(), Some(2), "{}", String::from_utf8_lossy(&refused.stderr));
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("--background-refresh"), "{}", String::from_utf8_lossy(&refused.stderr));
+
+    fixture.start_daemon();
+    Teammate::clone_of(&fixture, "app").push("deps.txt", "2\n");
+    git(&repo, &["fetch", "-q", "origin"]);
+    std::thread::sleep(Duration::from_secs(2));
+    assert_eq!(current_template(&fixture)["id"], first.as_str());
+    assert_eq!(runs(&counter), 1);
+    let log = fixture.stop_daemon();
+    assert!(log.contains("vws daemon: background template refresh off; --background-refresh turns it on"), "{log}");
+    assert!(!log.contains("template refresh app"), "{log}");
+}

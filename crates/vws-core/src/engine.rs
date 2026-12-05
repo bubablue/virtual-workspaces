@@ -1,6 +1,6 @@
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use vws_git::Git;
@@ -10,7 +10,7 @@ use vws_store::{ConfigSource, Operation, RepoConfig, RepoRecord, State, Store, T
 use crate::config::{CONFIG_FILE, Config};
 use crate::home::Home;
 use crate::recovery::{RecoveredOperation, recover_all, remove_tree};
-use crate::setup::Stage;
+use crate::setup::{Stage, StepReason};
 use crate::support::{Lock, Timer, now_seconds};
 use crate::template::{TemplateOptions, TemplateReport};
 use crate::workspace::{Context, CreateReport, CreateRequest, ForkReport, ForkRequest, RemoveOptions, RemoveReport};
@@ -22,6 +22,12 @@ pub struct WorkspaceView {
     pub record: WorkspaceRecord,
     pub repo: String,
     pub exists: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetupChange {
+    pub step: String,
+    pub reason: StepReason,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
@@ -374,22 +380,57 @@ impl Engine {
         if ahead >= u64::from(limit) {
             return Ok(true);
         }
+        Ok(self.setup_change(repo, template, &tip)?.is_some())
+    }
+
+    fn setup_change(&self, repo: &RepoRecord, template: &TemplateRecord, tip: &str) -> Result<Option<SetupChange>> {
+        let git = Git::new(&repo.root);
         let local = self.local_config(repo)?;
-        let effective = config::effective(&git, &tip, local.as_deref())?;
+        let effective = config::effective(&git, tip, local.as_deref())?;
         let hash = template::hash_of(repo)?;
         for step in &effective.config.setup {
             let Some(built) = template.setup.iter().find(|built| built.name == step.name) else {
-                return Ok(true);
+                return Ok(Some(SetupChange { step: step.name.clone(), reason: StepReason::New }));
             };
             if built.status == vws_store::TemplateStepStatus::Skipped {
                 continue;
             }
-            let current = setup::fingerprint(&git, hash, &tip, step, &template.tree, Stage::Template)?;
-            if setup::difference(&built.fingerprint, &current).is_some() {
-                return Ok(true);
+            let current = setup::fingerprint(&git, hash, tip, step, &template.tree, Stage::Template)?;
+            if let Some(reason) = setup::difference(&built.fingerprint, &current) {
+                return Ok(Some(SetupChange { step: step.name.clone(), reason }));
             }
         }
-        Ok(false)
+        Ok(None)
+    }
+
+    pub fn current_template(&self, repo: &RepoRecord) -> Result<Option<TemplateRecord>> {
+        Ok(self.store.current_template(&repo.id, &repo.base)?.filter(|template| template.tree.is_dir() && template.index.is_file()))
+    }
+
+    pub fn template_watch_key(&self, repo: &RepoRecord) -> Result<Option<String>> {
+        let Some(template) = self.current_template(repo)? else { return Ok(None) };
+        let (_, tip) = repo::resolve_base(&Git::new(&repo.root), &template.base)?;
+        let config = self.store.repo_config(&repo.id)?.map(|config| config.updated_at).unwrap_or_default();
+        Ok(Some(format!("{} {tip} {config}", template.id)))
+    }
+
+    pub fn template_setup_change(&self, repo: &RepoRecord) -> Result<Option<SetupChange>> {
+        let Some(template) = self.current_template(repo)? else { return Ok(None) };
+        let git = Git::new(&repo.root);
+        if git.resolve_commit(&template.commit)?.is_none() {
+            return Ok(None);
+        }
+        let (_, tip) = repo::resolve_base(&git, &template.base)?;
+        self.setup_change(repo, &template, &tip)
+    }
+
+    pub fn fetch_base(&self, repo: &RepoRecord, timeout: Duration) -> Result<bool> {
+        let git = Git::new(&repo.root);
+        if !repo::has_origin(&git)? {
+            return Ok(false);
+        }
+        template::fetch_base(&git, &repo.base, timeout, &["--no-write-fetch-head"])?;
+        Ok(true)
     }
 
     pub fn templates(&self, selector: Option<&str>) -> Result<Vec<TemplateRecord>> {

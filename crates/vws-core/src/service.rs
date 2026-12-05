@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::PermissionsExt;
@@ -15,21 +15,25 @@ use serde_json::Value;
 
 use crate::home::SOCKET_NAME;
 use crate::support::{with_environment, with_progress};
-use crate::{CreateRequest, Engine, Error, ForkRequest, Operation, Phase, RecoveredOperation, RemoveOptions, Result, TemplateOptions, setup};
+use crate::{BuildMode, CreateRequest, Engine, Error, ForkRequest, Operation, Phase, RecoveredOperation, RemoveOptions, Result, TemplateOptions, setup};
 
 pub const PROTOCOL_VERSION: u32 = 1;
 const FINGERPRINT_CACHE_LIFETIME: Duration = Duration::from_secs(600);
 const MAINTENANCE_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
 const GIT_ACTIVITY_FILES: [&str; 6] = ["index", "HEAD", "logs/HEAD", "FETCH_HEAD", "ORIG_HEAD", "packed-refs"];
+const TEMPLATE_RECHECK: Duration = Duration::from_secs(60 * 60);
+const BACKGROUND_FETCH_TIMEOUT: Duration = Duration::from_secs(120);
 
 #[derive(Debug, Clone, Copy)]
 pub struct DaemonOptions {
     pub idle_maintenance_after: Option<Duration>,
+    pub refresh_templates_every: Option<Duration>,
+    pub fetch_every: Option<Duration>,
 }
 
 impl Default for DaemonOptions {
     fn default() -> Self {
-        Self { idle_maintenance_after: Some(Duration::from_secs(600)) }
+        Self { idle_maintenance_after: Some(Duration::from_secs(600)), refresh_templates_every: None, fetch_every: Some(Duration::from_secs(300)) }
     }
 }
 const MAX_SOCKET_PATH: usize = if cfg!(target_os = "linux") { 107 } else { 103 };
@@ -365,6 +369,102 @@ fn maintain_idle_repositories(shared: Arc<Shared>, idle: Duration) {
     }
 }
 
+struct TemplateWatch {
+    shared: Arc<Shared>,
+    fetch_every: Option<Duration>,
+    checked: HashMap<String, (String, Instant)>,
+    fetched: HashMap<String, Instant>,
+    failing_fetches: HashSet<String>,
+}
+
+impl TemplateWatch {
+    fn stopping(&self) -> bool {
+        self.shared.stopping.load(Ordering::SeqCst)
+    }
+
+    fn fetch_if_due(&mut self, repo: &vws_store::RepoRecord) {
+        let Some(every) = self.fetch_every else { return };
+        if self.fetched.get(&repo.id).is_some_and(|last| last.elapsed() < every) {
+            return;
+        }
+        self.fetched.insert(repo.id.clone(), Instant::now());
+        match self.shared.engine.fetch_base(repo, BACKGROUND_FETCH_TIMEOUT) {
+            Ok(_) => {
+                if self.failing_fetches.remove(&repo.id) {
+                    eprintln!("vws daemon: background fetch {} works again", repo.name);
+                }
+            }
+            Err(error) => {
+                if self.failing_fetches.insert(repo.id.clone()) {
+                    eprintln!("vws daemon: background fetch {} failed: {error}", repo.name);
+                }
+            }
+        }
+    }
+
+    fn due_for_check(&mut self, repo: &vws_store::RepoRecord) -> bool {
+        let Ok(Some(key)) = self.shared.engine.template_watch_key(repo) else { return false };
+        if self.checked.get(&repo.id).is_some_and(|(last, at)| *last == key && at.elapsed() < TEMPLATE_RECHECK) {
+            return false;
+        }
+        self.checked.insert(repo.id.clone(), (key, Instant::now()));
+        true
+    }
+
+    fn refresh_if_changed(&mut self, repo: &vws_store::RepoRecord) {
+        let shared = self.shared.clone();
+        let queue = shared.queue(&repo.id);
+        let _turn = queue.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if self.stopping() {
+            return;
+        }
+        let change = match shared.engine.template_setup_change(repo) {
+            Ok(Some(change)) => change,
+            Ok(None) => return,
+            Err(error) => {
+                eprintln!("vws daemon: template check {} failed: {error}", repo.name);
+                return;
+            }
+        };
+        let _activity = Touch { shared: &shared, repo_id: repo.id.clone() }.started();
+        let started = Instant::now();
+        match shared.engine.refresh_template(&repo.id, TemplateOptions::default()) {
+            Ok(report) => {
+                let mode = match report.mode {
+                    BuildMode::Full => "full",
+                    BuildMode::Incremental => "incremental",
+                    BuildMode::Current => "current",
+                };
+                eprintln!("vws daemon: template refresh {} {mode} ({} ms): {} {} changed", repo.name, started.elapsed().as_millis(), change.step, change.reason);
+            }
+            Err(error) => eprintln!("vws daemon: template refresh {} failed: {error}", repo.name),
+        }
+        if let Ok(Some(key)) = shared.engine.template_watch_key(repo) {
+            self.checked.insert(repo.id.clone(), (key, Instant::now()));
+        }
+    }
+}
+
+fn refresh_templates(shared: Arc<Shared>, every: Duration, fetch_every: Option<Duration>) {
+    let mut watch = TemplateWatch { shared, fetch_every, checked: HashMap::new(), fetched: HashMap::new(), failing_fetches: HashSet::new() };
+    while !watch.stopping() {
+        thread::sleep(every);
+        let Ok(repos) = watch.shared.engine.repos() else { continue };
+        for repo in repos {
+            if watch.stopping() {
+                return;
+            }
+            if !matches!(watch.shared.engine.current_template(&repo), Ok(Some(_))) {
+                continue;
+            }
+            watch.fetch_if_due(&repo);
+            if watch.due_for_check(&repo) {
+                watch.refresh_if_changed(&repo);
+            }
+        }
+    }
+}
+
 type Writer = Arc<Mutex<UnixStream>>;
 
 fn send(writer: &Writer, reply: &Reply) {
@@ -478,6 +578,10 @@ pub fn serve(engine: Engine, socket: &Path, options: DaemonOptions) -> Result<()
     if let Some(idle) = options.idle_maintenance_after {
         let shared = shared.clone();
         thread::spawn(move || maintain_idle_repositories(shared, idle));
+    }
+    if let Some(every) = options.refresh_templates_every {
+        let shared = shared.clone();
+        thread::spawn(move || refresh_templates(shared, every, options.fetch_every));
     }
     for connection in listener.incoming() {
         if shared.stopping.load(Ordering::SeqCst) {

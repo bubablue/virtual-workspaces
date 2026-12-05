@@ -16,8 +16,8 @@ mod workspace;
 
 pub use config::{CONFIG_FILE, CONFIG_VERSION, Caches, Config, CopyFromCheckout, DEFAULT_MAX_TEXT_BYTES, Fixups, OnChange, Outputs, Rerun, Step};
 pub use engine::{
-    CheckStatus, DiskUsage, DoctorCheck, DoctorReport, Engine, GcReport, InspectReport, MaintenanceReport, ProbeReport, RepoConfigView, RepoRemoval, TemplateView, WorkspaceView,
-    measure, probe,
+    CheckStatus, DiskUsage, DoctorCheck, DoctorReport, Engine, GcReport, InspectReport, MaintenanceReport, ProbeReport, RepoConfigView, RepoRemoval, SetupChange, TemplateView,
+    WorkspaceView, measure, probe,
 };
 pub use error::{Error, Result};
 pub use home::{SOCKET_NAME, default_home};

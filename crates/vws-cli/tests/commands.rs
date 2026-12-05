@@ -119,4 +119,17 @@ fn the_daemon_prints_a_systemd_user_unit() {
     assert!(unit.contains(&exec), "{unit}");
     assert!(unit.contains("Restart=always") && unit.contains("WantedBy=default.target"), "{unit}");
     assert!(!home.exists());
+
+    let output = vws(&home, &["daemon", "--systemd-unit", "--background-refresh", "--refresh-templates-every", "60"]);
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let unit = String::from_utf8_lossy(&output.stdout);
+    assert!(unit.contains(&format!("{exec} \"--background-refresh\" \"--refresh-templates-every\" \"60\"\n")), "{unit}");
+    let output = vws(&home, &["daemon", "--launchd-plist", "--background-refresh", "--fetch-every", "0"]);
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let plist = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        plist.contains("<string>daemon</string>\n    <string>--background-refresh</string>\n    <string>--fetch-every</string>\n    <string>0</string>\n  </array>"),
+        "{plist}"
+    );
+    assert!(!home.exists());
 }

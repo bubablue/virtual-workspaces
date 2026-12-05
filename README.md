@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src=".github/assets/logo.svg" alt="vws logo: a branch on an orange card, with two dashed copy-on-write copies behind it" width="104" height="104"/>
+
 # vws
 
 ### Instant copy-on-write Git workspaces
@@ -13,15 +15,19 @@ Give every branch, agent and review its own full working tree, with dependencies
 
 [Why](#why-vws) · [How it works](#how-it-works) · [Quick start](#quick-start) · [Commands](#commands) · [Setup config](#setup-config) · [Performance](#performance)
 
-</div>
+<br/>
+
+<img src=".github/assets/demo.svg" alt="Terminal demo: vws create gives the branch feature/login a full worktree with node_modules in 334 ms, git status is clean right away, the workspace owns 76 KiB of its 158 MiB, and vws remove deletes it" width="760"/>
 
 <br/>
 
-| | `git worktree add` + install | `vws create` |
-|---|---:|---:|
-| **pnpm monorepo**: 1,021 files, 864 MB with `node_modules` | 4.7–5.3 s | **1.0 s** |
-| **Python repository** with its venv | 17 s · 520 MB of private disk | **0.35 s · 0 MB** |
-| **Removing** a workspace | 5.9–6.7 s | **0.05–0.07 s** |
+| | Without vws<br/><sub>`git worktree add` + install</sub> | With vws<br/><sub>`vws create`</sub> | |
+|---|---:|---:|:---|
+| **Python API** with its venv | 17.2 s · 520 MB of disk | **0.35 s · 0 MB** | **49× faster** |
+| **Next.js app** with `node_modules` | 6.3 s · 717 MB of disk | **0.72 s · 0 MB** | **9× faster** |
+| **Removing** a workspace | 1.4–12.8 s | **0.03–0.04 s** | **up to 320× faster** |
+
+</div>
 
 ## Why vws
 
@@ -193,17 +199,28 @@ The paths a step produces must be ignored by Git (`.gitignore` or `.git/info/exc
 
 ## Performance
 
-Measured on a pnpm monorepo (1,021 tracked files, 864 MB with `node_modules`, Apple Silicon):
+<div align="center">
 
-| | create | first `git status` | private disk | remove |
+**Up to 49× faster to create, up to 320× faster to remove,<br/>and no copy of the dependencies in each workspace.**
+
+<img src=".github/assets/performance.svg" alt="Bar chart of the time to a ready workspace: Python API 17.2 s without vws, 0.35 s with vws (49× faster); Next.js app 6.3 s and 0.72 s (9×); pnpm monorepo 4.7 s and 1.1 s (4.4×); large pnpm monorepo 9.2 s and 4.2 s (2.2×)" width="760"/>
+
+<sub>Each run creates a workspace for a new branch with its dependencies installed, then removes it:<br/>`git worktree add` plus the repository's install against `vws create` and `vws remove`.<br/>Mean of 2 runs per repository on Apple Silicon with APFS; the vws template was built once beforehand.</sub>
+
+</div>
+
+| Repository | Create<br/><sub>without → with vws</sub> | Speed-up | Disk each workspace owns<br/><sub>without → with vws</sub> | Remove<br/><sub>without → with vws</sub> |
 |---|---:|---:|---:|---:|
-| `git worktree add` + `pnpm install` | 4.7–5.3 s | 0.07–0.21 s | 6 MB | 5.9–6.7 s |
-| `vws create` | **1.0 s** | **0.05–0.07 s** | **0 MB** | **0.05–0.07 s** |
+| Python API, venv (482 MB, 19k entries) | 17.2 s → **0.35 s** | **49×** | 520 MB → **0 MB** | 1.4 s → **0.03 s** |
+| Next.js app, npm (600 MB, 41k entries) | 6.3 s → **0.72 s** | **9×** | 717 MB → **0 MB** | 4.5 s → **0.04 s** |
+| pnpm monorepo, 1,021 tracked files (864 MB) | 4.7 s → **1.1 s** | **4.4×** | 6 MB → **0 MB** | 5.9 s → **0.04 s** |
+| Large pnpm monorepo, 10,812 tracked files (995 MB, 113k entries) | 9.2 s → **4.2 s** | **2.2×** | 53 MB → **2 MB** | 12.8 s → **0.04 s** |
 
-- **Index adoption:** all 1,021 entries were reused with no re-hashing.
-- **What dominates create time:** the clone phase, about 15–40 µs per filesystem entry. APFS serializes it, so it grows with the number of files.
+- **Why the speed-up varies:** vws create time is mostly the clone phase, about 15–40 µs per filesystem entry, which APFS serializes. It grows with the number of files, while an install costs whatever the package manager costs. The more an install does per file, the bigger the win.
+- **Disk:** npm and pip copy packages into every worktree, so each plain worktree owns its full dependency size; a vws workspace owns none of it. pnpm on APFS already clones from its store, so there the win is time.
+- **First `git status`:** the index is adopted from the template, not rebuilt. In the large monorepo all 10,812 entries were reused with no re-hashing, and the first `git status` took 0.37 s instead of 0.72 s.
+- **One-off cost:** building the template runs the install once and takes a little longer than one plain worktree (6.4–17.5 s in these repositories). After that, only a change to a setup input reruns a step; with `vws daemon --background-refresh` that happens in the background.
 - **Where a virtual filesystem starts to pay:** in repositories with hundreds of thousands of entries in `node_modules`, the clone phase reaches several seconds. That is the measured trigger for virtual-filesystem work, which is deferred until a repository needs it.
-- **Disk use:** pnpm on APFS already clones packages from its store, so the plain path also uses little private disk; the win there is time. Package managers that copy save the full size per workspace: on a Python repository, a plain worktree with its venv took 17 s and 520 MB of private disk, a vws workspace 0.35 s and 0 MB.
 
 ## Crates
 

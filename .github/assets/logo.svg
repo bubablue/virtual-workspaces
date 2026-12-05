@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128" role="img" aria-labelledby="title">
+  <title id="title">vws: one branch, many copy-on-write worktrees</title>
+  <defs>
+    <linearGradient id="background" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#1e293b"/>
+      <stop offset="1" stop-color="#0b1120"/>
+    </linearGradient>
+    <linearGradient id="template" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#fdba74"/>
+      <stop offset="1" stop-color="#ea580c"/>
+    </linearGradient>
+  </defs>
+  <style>
+    .copy { fill: #f97316; fill-opacity: 0.12; stroke: #fb923c; stroke-width: 2.5; stroke-dasharray: 5 4; }
+    .far { opacity: 0.5; animation: far 8s cubic-bezier(0.2, 0.8, 0.2, 1) infinite; }
+    .near { opacity: 0.8; animation: near 8s cubic-bezier(0.2, 0.8, 0.2, 1) infinite; }
+    @keyframes near { 0%, 78% { transform: none; } 84%, 88% { transform: translate(8px, 8px); } 96%, 100% { transform: none; } }
+    @keyframes far { 0%, 76% { transform: none; } 84%, 88% { transform: translate(16px, 16px); } 100% { transform: none; } }
+    @media (prefers-reduced-motion: reduce) { .far, .near { animation: none; } }
+  </style>
+  <rect width="128" height="128" rx="28" fill="url(#background)"/>
+  <rect x="0.75" y="0.75" width="126.5" height="126.5" rx="27.25" fill="none" stroke="#ffffff" stroke-opacity="0.08" stroke-width="1.5"/>
+  <rect class="copy far" x="28" y="22" width="56" height="68" rx="10"/>
+  <rect class="copy near" x="36" y="30" width="56" height="68" rx="10"/>
+  <rect x="44" y="38" width="56" height="68" rx="10" fill="url(#template)"/>
+  <g fill="none" stroke="#ffffff" stroke-width="4.5" stroke-linecap="round">
+    <path d="M62 62V84"/>
+    <path d="M82 66C82 77 62 74 62 84"/>
+  </g>
+  <g fill="#ffffff">
+    <circle cx="62" cy="57" r="5.5"/>
+    <circle cx="62" cy="89" r="5.5"/>
+    <circle cx="82" cy="61" r="5.5"/>
+  </g>
+</svg>

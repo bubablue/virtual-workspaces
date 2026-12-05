@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="403" viewBox="0 0 760 403" role="img" aria-labelledby="title description" font-family="system-ui,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif">
+<title id="title">Time to a ready workspace, dependencies installed</title>
+<desc id="description">Python API (venv, 482 MB): git worktree add plus install 17.2 s, vws create 0.35 s, 49× faster; Next.js app (npm, 600 MB of node_modules): git worktree add plus install 6.3 s, vws create 0.72 s, 9× faster; pnpm monorepo (1,021 files, 864 MB): git worktree add plus install 4.7 s, vws create 1.1 s, 4.4× faster; Large pnpm monorepo (10,812 files, 995 MB): git worktree add plus install 9.2 s, vws create 4.2 s, 2.2× faster</desc>
+<rect x="0.5" y="0.5" width="759" height="402" rx="10" fill="#0d1117" stroke="#30363d"/>
+<path d="M24.5 104V379" stroke="#474747" stroke-width="1"/>
+<text x="24" y="40" font-size="16" fill="#efefef" font-weight="600">Time to a ready workspace, dependencies installed</text>
+<text x="24" y="62" font-size="12" fill="#9c9c9c">Mean of 2 runs per repository on Apple Silicon with APFS; the vws template was built once beforehand</text>
+<rect x="24" y="78" width="12" height="12" rx="3" fill="#6e7681"/>
+<text x="42" y="88" font-size="12" fill="#9c9c9c">git worktree add + install</text>
+<rect x="224" y="78" width="12" height="12" rx="3" fill="#e76624"/>
+<text x="242" y="88" font-size="12" fill="#9c9c9c">vws create</text>
+<text x="24" y="118" font-size="13" fill="#efefef" font-weight="600">Python API<tspan fill="#9c9c9c" font-weight="400"> · venv, 482 MB</tspan></text>
+<text x="736" y="118" font-size="13" fill="#efefef" font-weight="600" text-anchor="end">49× faster</text>
+<path d="M25 126h596.0a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-596.0z" fill="#6e7681"/>
+<text x="633.0" y="137" font-size="12" fill="#9c9c9c">17.2 s</text>
+<path d="M25 142h8.2a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-8.2z" fill="#e76624"/>
+<text x="45.2" y="153" font-size="12" fill="#efefef" font-weight="600">0.35 s</text>
+<text x="24" y="191" font-size="13" fill="#efefef" font-weight="600">Next.js app<tspan fill="#9c9c9c" font-weight="400"> · npm, 600 MB of node_modules</tspan></text>
+<text x="736" y="191" font-size="13" fill="#efefef" font-weight="600" text-anchor="end">9× faster</text>
+<path d="M25 199h215.8a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-215.8z" fill="#6e7681"/>
+<text x="252.8" y="210" font-size="12" fill="#9c9c9c">6.3 s</text>
+<path d="M25 215h21.1a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-21.1z" fill="#e76624"/>
+<text x="58.1" y="226" font-size="12" fill="#efefef" font-weight="600">0.72 s</text>
+<text x="24" y="264" font-size="13" fill="#efefef" font-weight="600">pnpm monorepo<tspan fill="#9c9c9c" font-weight="400"> · 1,021 files, 864 MB</tspan></text>
+<text x="736" y="264" font-size="13" fill="#efefef" font-weight="600" text-anchor="end">4.4× faster</text>
+<path d="M25 272h160.0a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-160.0z" fill="#6e7681"/>
+<text x="197.0" y="283" font-size="12" fill="#9c9c9c">4.7 s</text>
+<path d="M25 288h34.4a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-34.4z" fill="#e76624"/>
+<text x="71.4" y="299" font-size="12" fill="#efefef" font-weight="600">1.1 s</text>
+<text x="24" y="337" font-size="13" fill="#efefef" font-weight="600">Large pnpm monorepo<tspan fill="#9c9c9c" font-weight="400"> · 10,812 files, 995 MB</tspan></text>
+<text x="736" y="337" font-size="13" fill="#efefef" font-weight="600" text-anchor="end">2.2× faster</text>
+<path d="M25 345h316.9a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-316.9z" fill="#6e7681"/>
+<text x="353.9" y="356" font-size="12" fill="#9c9c9c">9.2 s</text>
+<path d="M25 361h142.5a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-142.5z" fill="#e76624"/>
+<text x="179.5" y="372" font-size="12" fill="#efefef" font-weight="600">4.2 s</text>
+</svg>
